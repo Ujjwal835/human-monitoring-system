@@ -1,0 +1,33 @@
+cat > .gitignore <<'EOF'
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# Environment and machine-specific configuration
+.env
+.env.*
+!.env.example
+env.sh
+
+# Model weights
+models/*.pt
+models/*.onnx
+models/*.engine
+
+# Logs and runtime data
+logs/
+*.log
+*.pid
+
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+EOF
