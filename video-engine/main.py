@@ -1,6 +1,7 @@
+
 import os
 
-# Bypass corporate proxy for local camera communication.
+# Bypass corporate proxy for direct camera communication.
 for key in [
     "http_proxy",
     "https_proxy",
@@ -12,8 +13,6 @@ for key in [
     "FTP_PROXY"
 ]:
     os.environ.pop(key, None)
-
-
 
 import cv2
 import time
@@ -32,6 +31,7 @@ PORT = 8090
 
 CONFIDENCE = 0.35
 IMAGE_SIZE = 640
+TRACKER = "bytetrack.yaml"
 
 app = Flask(__name__)
 
@@ -41,10 +41,13 @@ lock = threading.Lock()
 latest_frame = None
 camera_connected = False
 inference_running = False
+
 latest_metrics = {
     "fps": 0,
     "inference_ms": 0,
-    "detections": 0
+    "detections": 0,
+    "active_person_count": 0,
+    "track_ids": []
 }
 
 
@@ -62,18 +65,18 @@ def inference_worker():
     if device == 0:
         print(f"[INFO] GPU: {torch.cuda.get_device_name(0)}")
 
-    cap = cv2.VideoCapture(CAMERA_URL)
-
+    cap = cv2.VideoCapture(CAMERA_URL, cv2.CAP_FFMPEG)
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
     if not cap.isOpened():
         print("[ERROR] Unable to connect to webcam stream.")
         return
 
-    camera_connected = True
-    inference_running = True
+    with lock:
+        camera_connected = True
+        inference_running = True
 
-    print("[INFO] Webcam connected. Starting inference...")
+    print("[INFO] Webcam connected. Starting ByteTrack...")
 
     previous_time = time.perf_counter()
     fps = 0
@@ -82,17 +85,24 @@ def inference_worker():
         success, frame = cap.read()
 
         if not success:
-            camera_connected = False
+            with lock:
+                camera_connected = False
+
             print("[WARNING] Camera frame unavailable. Retrying...")
             time.sleep(1)
             continue
 
-        camera_connected = True
+        with lock:
+            camera_connected = True
 
         start_time = time.perf_counter()
 
-        results = model.predict(
+        # YOLO detection + persistent ByteTrack tracking
+        results = model.track(
             source=frame,
+            persist=True,
+            tracker=TRACKER,
+            classes=[0],       # COCO class 0 = person
             device=device,
             imgsz=IMAGE_SIZE,
             conf=CONFIDENCE,
@@ -101,8 +111,26 @@ def inference_worker():
 
         inference_ms = (time.perf_counter() - start_time) * 1000
 
-        annotated_frame = results[0].plot()
+        result = results[0]
 
+        # Extract tracking IDs
+        track_ids = []
+
+        if result.boxes is not None and result.boxes.id is not None:
+            track_ids = (
+                result.boxes.id.int().cpu().tolist()
+            )
+
+        detection_count = (
+            len(result.boxes) if result.boxes is not None else 0
+        )
+
+        active_person_count = len(track_ids)
+
+        # Plot bounding boxes and tracking IDs
+        annotated_frame = result.plot()
+
+        # Calculate smoothed end-to-end processing FPS
         current_time = time.perf_counter()
         elapsed = current_time - previous_time
         previous_time = current_time
@@ -110,9 +138,7 @@ def inference_worker():
         instant_fps = 1 / elapsed if elapsed > 0 else 0
         fps = (0.8 * fps) + (0.2 * instant_fps)
 
-        detection_count = len(results[0].boxes)
-
-        # Add system metrics to video
+        # Display system metrics on video
         cv2.putText(
             annotated_frame,
             f"FPS: {fps:.1f} | Inference: {inference_ms:.1f} ms",
@@ -123,7 +149,17 @@ def inference_worker():
             2
         )
 
-        # Encode frame as JPEG
+        cv2.putText(
+            annotated_frame,
+            f"Active Persons: {active_person_count}",
+            (15, 60),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            (0, 255, 0),
+            2
+        )
+
+        # Encode annotated frame as JPEG
         success, buffer = cv2.imencode(
             ".jpg",
             annotated_frame,
@@ -133,10 +169,13 @@ def inference_worker():
         if success:
             with lock:
                 latest_frame = buffer.tobytes()
+
                 latest_metrics.update({
                     "fps": round(fps, 2),
                     "inference_ms": round(inference_ms, 2),
-                    "detections": detection_count
+                    "detections": detection_count,
+                    "active_person_count": active_person_count,
+                    "track_ids": track_ids
                 })
 
 
@@ -163,14 +202,21 @@ def generate_frames():
 def health():
     with lock:
         metrics = latest_metrics.copy()
+        connected = camera_connected
+        running = inference_running
 
     return jsonify({
         "service": "human-monitoring-video-engine",
-        "camera_connected": camera_connected,
-        "inference_running": inference_running,
+        "camera_connected": connected,
+        "inference_running": running,
         "device": "cuda:0" if torch.cuda.is_available() else "cpu",
         "gpu": torch.cuda.get_device_name(0)
         if torch.cuda.is_available() else None,
+        "tracking": {
+            "enabled": True,
+            "tracker": TRACKER,
+            "classes": ["person"]
+        },
         "metrics": metrics
     })
 
