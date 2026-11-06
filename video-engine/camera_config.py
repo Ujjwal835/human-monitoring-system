@@ -95,3 +95,69 @@ def fetch_enabled_camera():
             )
 
     return camera
+
+
+
+def start_camera_session(camera_uuid, session_uuid):
+    """Register a new camera session with the backend."""
+
+    if not API_KEY:
+        raise RuntimeError("CAMERA_ENGINE_API_KEY is not configured")
+
+    endpoint = (
+        f"{API_BASE_URL}/internal/v1/cameras/"
+        f"{camera_uuid}/sessions"
+    )
+
+    session = requests.Session()
+    session.trust_env = False
+
+    try:
+        response = session.post(
+            endpoint,
+            headers={"X-Engine-API-Key": API_KEY},
+            json={"session_id": str(session_uuid)},
+            timeout=10,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    except requests.RequestException as exc:
+        raise RuntimeError(
+            f"Unable to start camera session: {exc}"
+        ) from exc
+
+    finally:
+        session.close()
+
+
+def close_camera_session(session_uuid):
+    """Close an existing camera session."""
+
+    if not API_KEY:
+        raise RuntimeError("CAMERA_ENGINE_API_KEY is not configured")
+
+    endpoint = (
+        f"{API_BASE_URL}/internal/v1/sessions/"
+        f"{session_uuid}/close"
+    )
+
+    session = requests.Session()
+    session.trust_env = False
+
+    try:
+        response = session.post(
+            endpoint,
+            headers={"X-Engine-API-Key": API_KEY},
+            timeout=10,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    except requests.RequestException as exc:
+        raise RuntimeError(
+            f"Unable to close camera session: {exc}"
+        ) from exc
+
+    finally:
+        session.close()
