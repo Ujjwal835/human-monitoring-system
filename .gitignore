@@ -32,4 +32,7 @@ logs/
 .idea/
 .DS_Store
 Thumbs.db
+
+notes.txt
+
 EOF
